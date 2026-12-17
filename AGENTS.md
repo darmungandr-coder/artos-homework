@@ -12,6 +12,7 @@
 
 ## Checks
 
+- Structure every test with Arrange, Act, and Assert sections. Start each section with a short comment that explains what it does in that test. Leave a blank line between sections.
 - Check the HTTP status and the result in Production for the current order.
 - Allow up to 15 seconds from the confirm or cancel request for Production to finish.
 - Run tests repeatedly with 4 parallel workers without cleaning the database.

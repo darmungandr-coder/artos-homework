@@ -2,6 +2,7 @@ import { PRODUCTION_URL } from './support/env.ts';
 import { expect, test } from './support/fixtures.ts';
 
 test('confirming an order plans one production order per line', async ({ request, orderData }) => {
+  // Arrange a draft order with two products and build the expected production rows.
   const { customerId, productIds: [firstProductId, secondProductId] } = orderData;
   const items = [
     { productId: firstProductId, quantity: 2 },
@@ -22,8 +23,11 @@ test('confirming an order plans one production order per line', async ({ request
     status: 'planned',
   })).sort((a, b) => a.orderItemId.localeCompare(b.orderItemId));
 
+  // Act by confirming the draft and starting the 15-second deadline.
   const deadline = performance.now() + 15_000;
   const confirmed = await request.post(`/orders/${order.id}/confirm`, { timeout: 15_000 });
+
+  // Assert that confirmation succeeds and Production plans both lines on time.
   expect(confirmed.status(), 'confirm the draft order').toBe(200);
   expect(await confirmed.json()).toMatchObject({ id: order.id, status: 'confirmed' });
 
