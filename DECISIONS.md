@@ -22,11 +22,11 @@ U tak malého projektu mi pro čitelnost testů stačilo pár jednoduchých prav
 
 ## Trust
 
-Zkusil jsem svůj test schválně rozbít, abych zjistil, jaké chyby dokáže odhalit. Kdyby třeba služba Production u dvou položek prohodila množství 2 a 5, celkový počet kusů by pořád seděl. Proto kontroluji množství u každé položky zvlášť.
+Požádal jsem agenta, aby v kopiích testů nasimuloval osm chyb. Třeba u jedné položky změnil množství na `999`. Testy odhalily všech osm chyb. Potom agent kopie smazal a původní tři testy dvakrát spustil. Všechny pokaždé prošly.
 
 Hodně času mi zabralo ruční ověřování jednotlivých kroků. Abych mohl zprávu poslat znovu, musel jsem v jedné databázi najít její ID, v aplikaci Bruno ji znovu odeslat a ve druhé databázi ověřit, kdy ji služba Production zpracovala. Teprve pak jsem mohl porovnat záznamy před opakovaným odesláním a po něm.
 
-Nakonec jsem požádal agenta, aby prošel všechny čtyři testy. Upozornil mě, že služba Production vyplní pole `processed_at` i v případě chyby. Proto jsem se rozhodl kontrolovat také pole `result`, aby test při hodnotě `failed` selhal.
+Agent při kontrole testů zjistil, že Production vyplní `processed_at` i při chybě. Proto teď kontroluji i `result`. Pokud je tam `failed`, test selže.
 
 ## Findings
 
@@ -35,7 +35,7 @@ S nasazením aplikace do provozu bych počkal, dokud obě chyby neopravíme a op
 - **Zrušení objednávky.** Služba Orders přijala požadavek na zrušení objednávky, ale oba výrobní příkazy zůstaly i po 15 sekundách ve stavu `planned`. Tuto chybu bych opravil před nasazením. Pokud pekárna připraví zrušenou objednávku, zbytečně zaplatí za suroviny, energii a práci zaměstnanců. Může se tím také zpozdit příprava dalších objednávek, což může poškodit pověst pekárny.
 - **Opakované doručení zprávy.** V aplikaci Bruno jsem ručně znovu odeslal zprávu se stejným `requestId` a zkontroloval databázi. Pro stejné dvě položky objednávky v ní po opakovaném doručení byly čtyři výrobní příkazy místo původních dvou. Pekárna by tak mohla připravit dvojnásobek objednaného množství.
 
-Před doplněním poslední kontroly v testu opakovaného doručení jsem všechny čtyři scénáře spustil dvakrát se čtyřmi workery nad stejnou databází. Testy potvrzení objednávky a vytvoření konceptu v obou případech prošly. Testy zrušení objednávky a opakovaného doručení zprávy pokaždé selhaly.
+Všech pět testů jsem spustil desetkrát se čtyřmi workery. Databázi jsem mezi běhy nečistil. Pokaždé prošly stejné tři testy. Test zrušení objednávky a test opakovaného doručení zprávy pokaždé selhaly. Celkem 30 testů prošlo a 20 selhalo.
 
 ## Next
 
