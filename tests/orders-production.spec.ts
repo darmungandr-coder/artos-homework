@@ -1,5 +1,6 @@
-import { PRODUCTION_URL } from './support/env.ts';
 import { expect, test } from './support/fixtures.ts';
+import { confirmOrder, createDraftOrder } from './support/orders-api.ts';
+import { getProductionOrders } from './support/production-api.ts';
 
 test('confirming an order plans one production order per line', async ({ request, orderData }) => {
   // Arrange a draft order with two products and build the expected production rows.
@@ -9,9 +10,7 @@ test('confirming an order plans one production order per line', async ({ request
     { productId: secondProductId, quantity: 5 },
   ];
 
-  const created = await request.post('/orders', {
-    data: { customerId, deliveryDate: new Date().toISOString().slice(0, 10), items },
-  });
+  const created = await createDraftOrder(request, customerId, items);
   expect(created.status(), 'create the draft order').toBe(201);
   const order = await created.json();
   expect(order).toMatchObject({ status: 'draft', items });
@@ -25,7 +24,7 @@ test('confirming an order plans one production order per line', async ({ request
 
   // Act by confirming the draft and starting the 15-second deadline.
   const deadline = performance.now() + 15_000;
-  const confirmed = await request.post(`/orders/${order.id}/confirm`, { timeout: 15_000 });
+  const confirmed = await confirmOrder(request, order.id, 15_000);
 
   // Assert that confirmation succeeds and Production plans both lines on time.
   expect(confirmed.status(), 'confirm the draft order').toBe(200);
@@ -35,15 +34,61 @@ test('confirming an order plans one production order per line', async ({ request
   expect(remainingMs, `Time left to check production for order ${order.id}`).toBeGreaterThan(0);
 
   await expect.poll(async () => {
-    const response = await request.get(`${PRODUCTION_URL}/production-orders`, {
-      params: { orderId: order.id },
-      timeout: Math.max(1, Math.floor(deadline - performance.now())),
-    });
-    expect(response.status(), 'read production orders').toBe(200);
-    const rows: { orderItemId: string }[] = await response.json();
+    const timeout = Math.max(1, Math.floor(deadline - performance.now()));
+    const rows = await getProductionOrders(request, order.id, timeout);
     return rows.sort((a, b) => a.orderItemId.localeCompare(b.orderItemId));
   }, {
     timeout: remainingMs,
     message: `Order ${order.id} should have two matching production orders within 15 seconds of confirmation`,
   }).toMatchObject(expected);
+});
+
+test('cancelling an order cancels both existing production orders', async ({ request, orderData }) => {
+  // Arrange a confirmed order and record its two planned production orders.
+  const { customerId, productIds } = orderData;
+  const created = await createDraftOrder(request, customerId, [
+    { productId: productIds[0], quantity: 2 },
+    { productId: productIds[1], quantity: 5 },
+  ]);
+  expect(created.status(), 'create the draft order').toBe(201);
+  const { id: orderId } = await created.json();
+
+  async function readProductionStatuses(deadline: number) {
+    const timeout = Math.max(1, Math.floor(deadline - performance.now()));
+    const rows = await getProductionOrders(request, orderId, timeout);
+    return rows.map(({ id, status }) => ({ id, status })).sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  const confirmDeadline = performance.now() + 15_000;
+  const confirmed = await confirmOrder(request, orderId, 15_000);
+  expect(confirmed.status(), 'confirm the draft order').toBe(200);
+  expect(await confirmed.json()).toMatchObject({ id: orderId, status: 'confirmed' });
+
+  let plannedRows: Awaited<ReturnType<typeof readProductionStatuses>> = [];
+  const confirmRemainingMs = Math.floor(confirmDeadline - performance.now());
+  expect(confirmRemainingMs, `Time left to check planning for order ${orderId}`).toBeGreaterThan(0);
+  await expect.poll(async () => {
+    plannedRows = await readProductionStatuses(confirmDeadline);
+    return plannedRows.map(row => row.status);
+  }, {
+    timeout: confirmRemainingMs,
+    message: `Order ${orderId} should have two planned production orders before cancellation`,
+  }).toEqual(['planned', 'planned']);
+  expect(new Set(plannedRows.map(row => row.id)).size).toBe(2);
+  const expected = plannedRows.map(({ id }) => ({ id, status: 'cancelled' }));
+
+  // Act by cancelling the order and starting the 15-second deadline.
+  const cancelDeadline = performance.now() + 15_000;
+  const cancelled = await request.post(`/orders/${orderId}/cancel`, { timeout: 15_000 });
+
+  // Assert that cancellation succeeds and the same two production orders become cancelled.
+  expect(cancelled.status(), 'cancel the confirmed order').toBe(200);
+  expect(await cancelled.json()).toMatchObject({ id: orderId, status: 'cancelled' });
+
+  const cancelRemainingMs = Math.floor(cancelDeadline - performance.now());
+  expect(cancelRemainingMs, `Time left to check cancellation for order ${orderId}`).toBeGreaterThan(0);
+  await expect.poll(() => readProductionStatuses(cancelDeadline), {
+    timeout: cancelRemainingMs,
+    message: `Order ${orderId} should cancel the same two production orders within 15 seconds`,
+  }).toEqual(expected);
 });
