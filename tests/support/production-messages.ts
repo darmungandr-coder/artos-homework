@@ -27,3 +27,19 @@ export function getReceivedMessages(requestId: string) {
     requestId,
   );
 }
+
+export function getQueuedEventsForOrder(orderId: string) {
+  return readRows<{ id: string; status: string }>(
+    ORDERS_DB_URL,
+    'SELECT id, status FROM change_event WHERE entity_id = $1',
+    orderId,
+  );
+}
+
+export function getReceivedMessagesForOrder(orderId: string) {
+  return readRows<{ request_id: string }>(
+    PRODUCTION_DB_URL,
+    'SELECT request_id FROM received_message WHERE order_ids @> ARRAY[$1::uuid]',
+    orderId,
+  );
+}

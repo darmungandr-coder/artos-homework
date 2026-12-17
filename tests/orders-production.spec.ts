@@ -2,7 +2,12 @@ import { INTERNAL_SECRET, PRODUCTION_URL } from './support/env.ts';
 import { expect, test } from './support/fixtures.ts';
 import { confirmOrder, createDraftOrder } from './support/orders-api.ts';
 import { getProductionOrders } from './support/production-api.ts';
-import { getOrderMessageId, getReceivedMessages } from './support/production-messages.ts';
+import {
+  getOrderMessageId,
+  getQueuedEventsForOrder,
+  getReceivedMessages,
+  getReceivedMessagesForOrder,
+} from './support/production-messages.ts';
 
 test('confirming an order plans one production order per line', async ({ request, orderData }) => {
   // Arrange a draft order with two products and build the expected production rows.
@@ -137,14 +142,43 @@ test('replaying the same message leaves production orders unchanged', async ({ r
 
   // Assert that the replay finishes and leaves the original production rows unchanged.
   expect(replay.status(), 'accept the duplicate delivery').toBe(202);
+  let replayReceipts: Awaited<ReturnType<typeof getReceivedMessages>> = [];
   await expect.poll(async () => {
     const messages = await getReceivedMessages(requestId);
-    return messages.filter(message => message.id !== originalReceiptId);
+    replayReceipts = messages.filter(message => message.id !== originalReceiptId);
+    return replayReceipts;
   }, {
     timeout: 15_000,
     message: `Replay of message ${requestId} for order ${orderId} should finish processing`,
   }).toMatchObject([{ processed: true }]);
 
+  expect(['processed', 'skipped'], `Replay of message ${requestId} for order ${orderId} should succeed or be skipped`)
+    .toContain(replayReceipts[0].result);
+
   const rowsAfterReplay = await getProductionOrders(request, orderId, 5_000);
   expect(rowsAfterReplay, `Production orders changed after replaying message ${requestId}`).toEqual(originalRows);
+});
+
+test('creating a draft order does not send it to Production', async ({ request, orderData }) => {
+  // Arrange one product from the test's own catalog.
+  const { customerId, productIds } = orderData;
+  const items = [{ productId: productIds[0], quantity: 2 }];
+
+  // Act by creating an order and leaving it in draft.
+  const created = await createDraftOrder(request, customerId, items);
+
+  // Assert that the draft was never queued or received and has no production orders.
+  expect(created.status(), 'create the draft order').toBe(201);
+  const order = await created.json();
+  expect(order).toMatchObject({ status: 'draft' });
+  const orderId: string = order.id;
+
+  const [queuedEvents, receivedMessages, productionOrders] = await Promise.all([
+    getQueuedEventsForOrder(orderId),
+    getReceivedMessagesForOrder(orderId),
+    getProductionOrders(request, orderId, 5_000),
+  ]);
+  expect(queuedEvents, `Draft order ${orderId} should not create a queue event`).toEqual([]);
+  expect(receivedMessages, `Production should not receive draft order ${orderId}`).toEqual([]);
+  expect(productionOrders, `Draft order ${orderId} should not have production orders`).toEqual([]);
 });
