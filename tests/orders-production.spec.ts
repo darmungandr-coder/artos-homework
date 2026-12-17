@@ -1,6 +1,8 @@
+import { INTERNAL_SECRET, PRODUCTION_URL } from './support/env.ts';
 import { expect, test } from './support/fixtures.ts';
 import { confirmOrder, createDraftOrder } from './support/orders-api.ts';
 import { getProductionOrders } from './support/production-api.ts';
+import { getOrderMessageId, getReceivedMessages } from './support/production-messages.ts';
 
 test('confirming an order plans one production order per line', async ({ request, orderData }) => {
   // Arrange a draft order with two products and build the expected production rows.
@@ -91,4 +93,58 @@ test('cancelling an order cancels both existing production orders', async ({ req
     timeout: cancelRemainingMs,
     message: `Order ${orderId} should cancel the same two production orders within 15 seconds`,
   }).toEqual(expected);
+});
+
+test('replaying the same message leaves production orders unchanged', async ({ request, orderData }) => {
+  // Arrange a confirmed order and record its original message and production rows.
+  const { customerId, productIds } = orderData;
+  const item = { productId: productIds[0], quantity: 2 };
+  const created = await createDraftOrder(request, customerId, [item]);
+  expect(created.status(), 'create the draft order').toBe(201);
+  const { id: orderId } = await created.json();
+
+  const confirmDeadline = performance.now() + 15_000;
+  const confirmed = await confirmOrder(request, orderId, 15_000);
+  expect(confirmed.status(), 'confirm the draft order').toBe(200);
+  expect(await confirmed.json()).toMatchObject({ id: orderId, status: 'confirmed' });
+
+  const remainingMs = Math.floor(confirmDeadline - performance.now());
+  expect(remainingMs, `Time left to check planning for order ${orderId}`).toBeGreaterThan(0);
+  let originalRows: Awaited<ReturnType<typeof getProductionOrders>> = [];
+  await expect.poll(async () => {
+    const timeout = Math.max(1, Math.floor(confirmDeadline - performance.now()));
+    originalRows = await getProductionOrders(request, orderId, timeout);
+    return originalRows;
+  }, {
+    timeout: remainingMs,
+    message: `Order ${orderId} should have one planned production order before replay`,
+  }).toMatchObject([{ ...item, orderId, status: 'planned' }]);
+
+  const requestId = await getOrderMessageId(orderId);
+  if (!requestId) throw new Error(`No dispatcher message ID found for order ${orderId}`);
+  const originalMessages = await getReceivedMessages(requestId);
+  expect(originalMessages, `Original delivery for message ${requestId}`).toMatchObject([
+    { processed: true, result: 'processed' },
+  ]);
+  const originalReceiptId = originalMessages[0].id;
+
+  // Act by delivering the same order ID and request ID a second time.
+  const replay = await request.post(`${PRODUCTION_URL}/internal/events`, {
+    headers: { 'x-internal-secret': INTERNAL_SECRET },
+    data: { requestId, items: [{ id: orderId }] },
+    timeout: 5_000,
+  });
+
+  // Assert that the replay finishes and leaves the original production rows unchanged.
+  expect(replay.status(), 'accept the duplicate delivery').toBe(202);
+  await expect.poll(async () => {
+    const messages = await getReceivedMessages(requestId);
+    return messages.filter(message => message.id !== originalReceiptId);
+  }, {
+    timeout: 15_000,
+    message: `Replay of message ${requestId} for order ${orderId} should finish processing`,
+  }).toMatchObject([{ processed: true }]);
+
+  const rowsAfterReplay = await getProductionOrders(request, orderId, 5_000);
+  expect(rowsAfterReplay, `Production orders changed after replaying message ${requestId}`).toEqual(originalRows);
 });
